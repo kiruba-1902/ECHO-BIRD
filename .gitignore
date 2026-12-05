@@ -1,0 +1,12 @@
+# Python environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment variables (never commit real secrets)
+.env
+.env.local
+.env.*.local
