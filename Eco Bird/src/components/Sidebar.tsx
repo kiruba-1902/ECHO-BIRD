@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { MemoraLogo } from "@/assets/MemoraLogo";
+import { useAuth } from "@/context/AuthContext";
 import { useAppState } from "@/hooks/useAppState";
 import { cn } from "@/utils/cn";
 
@@ -41,11 +42,20 @@ export function Sidebar({ onOpenHelp }: SidebarProps) {
     mobileMenuOpen,
     setMobileMenuOpen,
   } = useAppState();
+  const { user, signOut } = useAuth();
   const navigate = useNavigate();
 
-  const handleLogout = () => {
+  const initials = (user?.fullName || user?.email || "EB")
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("") || "EB";
+
+  const handleLogout = async () => {
+    await signOut().catch(() => undefined);
     setMobileMenuOpen(false);
-    navigate("/login");
+    navigate("/login", { replace: true });
   };
 
   const content = (
@@ -190,7 +200,7 @@ export function Sidebar({ onOpenHelp }: SidebarProps) {
           {!sidebarCollapsed && <span>Help & Support</span>}
         </button>
 
-        {/* User Profile & Sign Out */}
+        {/* Workspace Profile & Sign Out */}
         <div className="mt-2 flex items-center gap-2 rounded-xl border border-border-subtle bg-bg-card/80 p-2">
           <button
             type="button"
@@ -201,30 +211,28 @@ export function Sidebar({ onOpenHelp }: SidebarProps) {
             className="flex flex-1 items-center gap-2.5 text-left min-w-0 hover:opacity-90 transition-opacity"
           >
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-secondary text-xs font-bold text-white">
-              AM
+              {initials}
             </div>
             {!sidebarCollapsed && (
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold text-text-main truncate">
-                  Aarav Mehta
+                  {user?.fullName || "Eco Bird Member"}
                 </p>
                 <p className="text-[11px] text-text-muted truncate">
-                  Principal Architect • Admin
+                  {user?.email || "Authenticated Session"}
                 </p>
               </div>
             )}
           </button>
-          {!sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={handleLogout}
-              title="Sign out"
-              aria-label="Sign out"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            title="Sign Out"
+            aria-label="Sign Out"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle text-text-muted hover:text-rose-400 hover:border-rose-500/40 transition-colors"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
         </div>
       </div>
     </div>

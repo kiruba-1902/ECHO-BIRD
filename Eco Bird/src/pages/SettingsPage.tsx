@@ -1,11 +1,9 @@
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
 import * as Switch from "@radix-ui/react-switch";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
   Bell,
   Building2,
-  LogOut,
   Moon,
   Palette,
   ShieldCheck,
@@ -18,13 +16,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAppState } from "@/hooks/useAppState";
 import { useToast } from "@/hooks/useToast";
+import { MEMORA_BACKEND_CONFIG } from "@/services/memoraApi";
 import { Department, TeamMember } from "@/types/memora";
 import { cn } from "@/utils/cn";
 
 export function SettingsPage() {
   const { theme, setTheme, team, addTeamMember } = useAppState();
   const { showToast } = useToast();
-  const navigate = useNavigate();
 
   // Profile state
   const [fullName, setFullName] = useState("Aarav Mehta");
@@ -169,15 +167,6 @@ export function SettingsPage() {
             >
               Save Profile Changes
             </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                navigate("/login");
-              }}
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Sign Out</span>
-            </Button>
           </div>
         </Tabs.Content>
 
@@ -215,7 +204,9 @@ export function SettingsPage() {
             <div className="space-y-1.5 text-xs">
               <span className="text-text-muted font-medium">Backend Adapter Status</span>
               <div className="rounded-xl border border-border-subtle bg-bg-base px-3 py-2 text-xs text-accent font-mono">
-                Simulated Mode (FastAPI Adapter Ready)
+                {MEMORA_BACKEND_CONFIG.mode === "simulated"
+                  ? "Simulated Mode (Dev Override)"
+                  : `FastAPI Live (${MEMORA_BACKEND_CONFIG.apiBaseUrl}) • Local Workspace Session`}
               </div>
             </div>
           </div>

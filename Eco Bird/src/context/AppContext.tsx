@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useEffect, useState } from "react";
+import { useAuth } from "@/context/AuthContext";
 import {
   ACTIVITY_TIMELINE,
   INITIAL_CHAT_THREADS,
@@ -8,6 +9,11 @@ import {
   OVERVIEW_STATS,
 } from "@/data/mockData";
 import {
+  MEMORA_BACKEND_CONFIG,
+  deleteDocument as apiDeleteDocument,
+  listDocuments as apiListDocuments,
+} from "@/services/memoraApi";
+import {
   ActivityEvent,
   ChatThread,
   KnowledgeDocument,
@@ -16,14 +22,27 @@ import {
   ThemeMode,
 } from "@/types/memora";
 
+const LIVE_INITIAL_THREADS: ChatThread[] = [
+  {
+    id: "thread-live-1",
+    title: "New Knowledge Query",
+    updatedAt: "Just now",
+    preview: "Ask anything across indexed organizational documents",
+    messages: [],
+  },
+];
+
 interface AppContextValue {
   theme: ThemeMode;
   toggleTheme: () => void;
   setTheme: (mode: ThemeMode) => void;
   documents: KnowledgeDocument[];
+  documentsLoading: boolean;
+  documentsError: string | null;
+  refreshDocuments: () => Promise<void>;
   addDocument: (doc: KnowledgeDocument) => void;
   updateDocumentStatus: (id: string, status: KnowledgeDocument["status"]) => void;
-  deleteDocument: (id: string) => void;
+  deleteDocument: (id: string) => Promise<void>;
   threads: ChatThread[];
   activeThreadId: string;
   setActiveThreadId: (id: string) => void;
@@ -48,10 +67,22 @@ interface AppContextValue {
 export const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
+  const isSimulated = MEMORA_BACKEND_CONFIG.mode === "simulated";
+  const { user, loading: authLoading } = useAuth();
+
   const [theme, setThemeState] = useState<ThemeMode>("dark");
-  const [documents, setDocuments] = useState<KnowledgeDocument[]>(INITIAL_DOCUMENTS);
-  const [threads, setThreads] = useState<ChatThread[]>(INITIAL_CHAT_THREADS);
-  const [activeThreadId, setActiveThreadId] = useState<string>(INITIAL_CHAT_THREADS[0].id);
+  const [documents, setDocuments] = useState<KnowledgeDocument[]>(
+    isSimulated ? INITIAL_DOCUMENTS : []
+  );
+  const [documentsLoading, setDocumentsLoading] = useState<boolean>(!isSimulated);
+  const [documentsError, setDocumentsError] = useState<string | null>(null);
+
+  const [threads, setThreads] = useState<ChatThread[]>(
+    isSimulated ? INITIAL_CHAT_THREADS : LIVE_INITIAL_THREADS
+  );
+  const [activeThreadId, setActiveThreadId] = useState<string>(
+    isSimulated ? INITIAL_CHAT_THREADS[0].id : LIVE_INITIAL_THREADS[0].id
+  );
   const [decisions, setDecisions] = useState<OrganizationalDecision[]>(INITIAL_DECISIONS);
   const [activities, setActivities] = useState<ActivityEvent[]>(ACTIVITY_TIMELINE);
   const [team, setTeam] = useState<TeamMember[]>(INITIAL_TEAM);
@@ -66,6 +97,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     root.classList.add(theme);
   }, [theme]);
 
+  const refreshDocuments = useCallback(async () => {
+    if (isSimulated) {
+      setDocuments(INITIAL_DOCUMENTS);
+      setDocumentsLoading(false);
+      setDocumentsError(null);
+      return;
+    }
+    if (!user?.id) {
+      setDocuments([]);
+      setDocumentsLoading(false);
+      setDocumentsError(null);
+      return;
+    }
+    setDocumentsLoading(true);
+    setDocumentsError(null);
+    try {
+      const docs = await apiListDocuments();
+      setDocuments(docs);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to load indexed documents.";
+      setDocumentsError(message);
+    } finally {
+      setDocumentsLoading(false);
+    }
+  }, [isSimulated, user?.id]);
+
+  useEffect(() => {
+    if (authLoading && !isSimulated) return;
+    if (!isSimulated && !user?.id) {
+      setDocuments([]);
+      setThreads(LIVE_INITIAL_THREADS);
+      setActiveThreadId(LIVE_INITIAL_THREADS[0].id);
+      setSelectedDocModalId(null);
+      setDocumentsLoading(false);
+      setDocumentsError(null);
+      return;
+    }
+    if (!isSimulated) {
+      setThreads(LIVE_INITIAL_THREADS);
+      setActiveThreadId(LIVE_INITIAL_THREADS[0].id);
+      setSelectedDocModalId(null);
+    }
+    void refreshDocuments();
+  }, [authLoading, isSimulated, refreshDocuments, user?.id]);
+
   const toggleTheme = useCallback(() => {
     setThemeState((prev) => (prev === "dark" ? "light" : "dark"));
   }, []);
@@ -75,7 +152,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const addDocument = useCallback((doc: KnowledgeDocument) => {
-    setDocuments((prev) => [doc, ...prev]);
+    setDocuments((prev) => [doc, ...prev.filter((d) => d.id !== doc.id)]);
   }, []);
 
   const updateDocumentStatus = useCallback(
@@ -85,9 +162,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const deleteDocument = useCallback((id: string) => {
-    setDocuments((prev) => prev.filter((d) => d.id !== id));
-  }, []);
+  const deleteDocument = useCallback(
+    async (id: string) => {
+      if (!isSimulated) {
+        await apiDeleteDocument(id);
+      }
+      setDocuments((prev) => prev.filter((d) => d.id !== id));
+      setSelectedDocModalId((curr) => (curr === id ? null : curr));
+    },
+    [isSimulated]
+  );
 
   const updateDecisionStatus = useCallback(
     (id: string, status: OrganizationalDecision["status"]) => {
@@ -104,18 +188,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTeam((prev) => [...prev, { ...member, id: `tm-${Date.now()}` }]);
   }, []);
 
-  const extraDocsCount = documents.length - INITIAL_DOCUMENTS.length;
-  const extraMessagesCount = threads.reduce((acc, t) => acc + Math.floor(t.messages.length / 2), 0) - 3;
-
-  const stats = {
-    totalKnowledgeSources: OVERVIEW_STATS.totalKnowledgeSources + extraDocsCount,
-    indexedDocuments:
-      OVERVIEW_STATS.indexedDocuments +
-      documents.filter((d) => d.status === "Indexed").length -
-      INITIAL_DOCUMENTS.filter((d) => d.status === "Indexed").length,
-    aiConversations: OVERVIEW_STATS.aiConversations + Math.max(0, extraMessagesCount),
-    knowledgeConnections: OVERVIEW_STATS.knowledgeConnections + extraDocsCount * 12,
-  };
+  const stats = isSimulated
+    ? {
+        totalKnowledgeSources:
+          OVERVIEW_STATS.totalKnowledgeSources +
+          (documents.length - INITIAL_DOCUMENTS.length),
+        indexedDocuments:
+          OVERVIEW_STATS.indexedDocuments +
+          documents.filter((d) => d.status === "Indexed").length -
+          INITIAL_DOCUMENTS.filter((d) => d.status === "Indexed").length,
+        aiConversations:
+          OVERVIEW_STATS.aiConversations +
+          Math.max(
+            0,
+            threads.reduce((acc, t) => acc + Math.floor(t.messages.length / 2), 0) - 3
+          ),
+        knowledgeConnections:
+          OVERVIEW_STATS.knowledgeConnections +
+          (documents.length - INITIAL_DOCUMENTS.length) * 12,
+      }
+    : {
+        totalKnowledgeSources: documents.length,
+        indexedDocuments: documents.filter((d) => d.status === "Indexed").length,
+        aiConversations: threads.reduce(
+          (acc, t) => acc + Math.floor(t.messages.length / 2),
+          0
+        ),
+        knowledgeConnections: documents.reduce(
+          (acc, d) => acc + d.chunksCount,
+          0
+        ),
+      };
 
   return (
     <AppContext.Provider
@@ -124,6 +227,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toggleTheme,
         setTheme,
         documents,
+        documentsLoading,
+        documentsError,
+        refreshDocuments,
         addDocument,
         updateDocumentStatus,
         deleteDocument,

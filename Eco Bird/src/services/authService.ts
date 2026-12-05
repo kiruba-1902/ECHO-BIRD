@@ -1,141 +1,107 @@
-export interface AuthResponse {
-  ok: boolean;
-  message: string;
-}
+import { createClient, type Session, type SupabaseClient, type User } from "@supabase/supabase-js";
 
-const API_BASE_URL = import.meta.env.VITE_ECOBIRD_API_URL?.replace(/\/$/, "") || "";
-const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? "").trim();
+const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? "").trim();
 
-/**
- * Prepared authentication & Google OAuth service boundary.
- * Connects to a real FastAPI / OAuth2 backend when VITE_ECOBIRD_API_URL is configured.
- */
-export async function loginWithEmail(payload: {
-  email: string;
-  password: string;
-  rememberMe: boolean;
-}): Promise<AuthResponse> {
-  if (!API_BASE_URL) {
-    return {
-      ok: false,
-      message:
-        "Authentication backend is not connected. Configure VITE_ECOBIRD_API_URL to enable live sign-in.",
-    };
-  }
+export const isSupabaseAuthConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
-  try {
-    const res = await fetch(`${API_BASE_URL}/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json().catch(() => ({}))) as { detail?: string; message?: string };
-    if (!res.ok) {
-      return {
-        ok: false,
-        message: data.detail || data.message || "Invalid email or password.",
-      };
-    }
-    return { ok: true, message: data.message || "Signed in successfully." };
-  } catch {
-    return {
-      ok: false,
-      message: "Unable to reach the authentication server. Please verify your backend connection.",
-    };
-  }
-}
+let browserClient: SupabaseClient | null = null;
 
-export async function registerAccount(payload: {
-  fullName: string;
-  email: string;
-  password: string;
-}): Promise<AuthResponse> {
-  if (!API_BASE_URL) {
-    return {
-      ok: false,
-      message:
-        "Registration backend is not connected. Configure VITE_ECOBIRD_API_URL to create accounts.",
-    };
-  }
-
-  try {
-    const res = await fetch(`${API_BASE_URL}/auth/signup`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json().catch(() => ({}))) as { detail?: string; message?: string };
-    if (!res.ok) {
-      return {
-        ok: false,
-        message: data.detail || data.message || "Unable to create account.",
-      };
-    }
-    return { ok: true, message: data.message || "Account created successfully." };
-  } catch {
-    return {
-      ok: false,
-      message: "Unable to reach the registration server. Please try again later.",
-    };
-  }
-}
-
-export async function requestPasswordReset(email: string): Promise<AuthResponse> {
-  if (!API_BASE_URL) {
-    return {
-      ok: false,
-      message:
-        "Password reset service is not connected. Configure VITE_ECOBIRD_API_URL to send reset emails.",
-    };
-  }
-
-  try {
-    const res = await fetch(`${API_BASE_URL}/auth/forgot-password`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
-    });
-    const data = (await res.json().catch(() => ({}))) as { detail?: string; message?: string };
-    if (!res.ok) {
-      return {
-        ok: false,
-        message: data.detail || data.message || "Failed to send reset link.",
-      };
-    }
-    return {
-      ok: true,
-      message: data.message || "Password reset instructions have been sent to your email.",
-    };
-  } catch {
-    return {
-      ok: false,
-      message: "Unable to reach the password recovery service.",
-    };
-  }
-}
-
-export function initiateGoogleOAuth(): AuthResponse {
-  if (API_BASE_URL) {
-    window.location.assign(`${API_BASE_URL}/auth/google/login`);
-    return { ok: true, message: "Redirecting to Google OAuth..." };
-  }
-
-  if (GOOGLE_CLIENT_ID) {
-    const redirectUri = encodeURIComponent(`${window.location.origin}/auth/google/callback`);
-    const scope = encodeURIComponent("openid email profile");
-    window.location.assign(
-      `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
-        GOOGLE_CLIENT_ID
-      )}&redirect_uri=${redirectUri}&response_type=code&scope=${scope}`
+export function getSupabaseClient(): SupabaseClient {
+  if (!isSupabaseAuthConfigured) {
+    throw new Error(
+      "Supabase authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Eco Bird/.env.local."
     );
-    return { ok: true, message: "Redirecting to Google Sign-In..." };
   }
+  if (!browserClient) {
+    browserClient = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    });
+  }
+  return browserClient;
+}
 
+export interface AuthUserProfile {
+  id: string;
+  email: string;
+  fullName: string;
+}
+
+export function mapSupabaseUser(user: User | null): AuthUserProfile | null {
+  if (!user) return null;
+  const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const rawName = meta.full_name ?? meta.name;
+  const email = user.email ?? "";
+  const fullName =
+    typeof rawName === "string" && rawName.trim()
+      ? rawName.trim()
+      : email.split("@")[0] || "Team Member";
   return {
-    ok: false,
-    message:
-      "Google OAuth is prepared but not configured. Set VITE_GOOGLE_CLIENT_ID or VITE_ECOBIRD_API_URL to enable Google Sign-In.",
+    id: user.id,
+    email,
+    fullName,
   };
+}
+
+export async function getActiveSession(): Promise<Session | null> {
+  if (!isSupabaseAuthConfigured) return null;
+  const { data, error } = await getSupabaseClient().auth.getSession();
+  if (error) return null;
+  return data.session;
+}
+
+export async function getAccessToken(forceRefresh = false): Promise<string | null> {
+  if (!isSupabaseAuthConfigured) return null;
+  const client = getSupabaseClient();
+  if (forceRefresh) {
+    const { data, error } = await client.auth.refreshSession();
+    if (error || !data.session?.access_token) return null;
+    return data.session.access_token;
+  }
+  const { data, error } = await client.auth.getSession();
+  if (error || !data.session?.access_token) return null;
+  return data.session.access_token;
+}
+
+export async function signInWithEmail(email: string, password: string) {
+  const { data, error } = await getSupabaseClient().auth.signInWithPassword({
+    email: email.trim(),
+    password,
+  });
+  if (error) {
+    throw new Error(error.message);
+  }
+  return data;
+}
+
+export async function signUpWithEmail(
+  email: string,
+  password: string,
+  fullName: string
+) {
+  const { data, error } = await getSupabaseClient().auth.signUp({
+    email: email.trim(),
+    password,
+    options: {
+      data: {
+        full_name: fullName.trim(),
+      },
+    },
+  });
+  if (error) {
+    throw new Error(error.message);
+  }
+  return data;
+}
+
+export async function signOutUser(): Promise<void> {
+  if (!isSupabaseAuthConfigured) return;
+  const { error } = await getSupabaseClient().auth.signOut();
+  if (error) {
+    throw new Error(error.message);
+  }
 }

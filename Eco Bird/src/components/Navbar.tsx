@@ -74,7 +74,7 @@ export function Navbar() {
           value={globalQuery}
           onChange={setGlobalQuery}
           onSubmit={handleQuickAsk}
-          placeholder="Ask Eco Bird anything across 1,284 sources... (Enter)"
+          placeholder="Ask Eco Bird anything across your organization... (Enter)"
         />
       </div>
 

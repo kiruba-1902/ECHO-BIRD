@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
+  AlertCircle,
   History,
   Loader2,
   MessageSquarePlus,
@@ -10,12 +11,19 @@ import {
   Trash2,
 } from "lucide-react";
 import { ChatMessage } from "@/components/ChatMessage";
+import { ExternalAiConsentModal } from "@/components/ExternalAiConsentModal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/context/AuthContext";
 import { SUGGESTED_QUESTIONS } from "@/data/mockData";
 import { useAppState } from "@/hooks/useAppState";
 import { useToast } from "@/hooks/useToast";
-import { simulateAiKnowledgeQuery } from "@/services/memoraApi";
+import {
+  ConnectionStatus,
+  MEMORA_BACKEND_CONFIG,
+  getConnectionStatus,
+  queryKnowledgeChat,
+} from "@/services/memoraApi";
 import { ChatMessageItem, ChatThread } from "@/types/memora";
 import { cn } from "@/utils/cn";
 
@@ -30,21 +38,63 @@ export function ChatPage() {
     addActivity,
   } = useAppState();
   const { showToast } = useToast();
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [providerStatus, setProviderStatus] = useState<ConnectionStatus | null>(null);
+  const [pendingConsent, setPendingConsent] = useState<{
+    query: string;
+    threadId?: string;
+    clearInput: boolean;
+  } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const handledQueryRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (MEMORA_BACKEND_CONFIG.mode === "simulated") return;
+    let active = true;
+    getConnectionStatus()
+      .then((status) => {
+        if (active) setProviderStatus(status);
+      })
+      .catch(() => {
+        // Ignore non-fatal status fetch failures; chat error handling remains authoritative.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const activeThread =
     threads.find((t) => t.id === activeThreadId) ?? threads[0];
 
-  const handleSend = async (promptText?: string, targetThreadId?: string) => {
+  const handleSend = async (
+    promptText?: string,
+    targetThreadId?: string,
+    externalConsentConfirmed = false
+  ) => {
     const query = (promptText ?? input).trim();
     if (!query || isLoading) return;
 
+    if (
+      MEMORA_BACKEND_CONFIG.mode !== "simulated" &&
+      providerStatus?.aiProvider === "adaption" &&
+      !externalConsentConfirmed
+    ) {
+      setPendingConsent({
+        query,
+        threadId: targetThreadId,
+        clearInput: !promptText,
+      });
+      return;
+    }
+
     const threadId = targetThreadId ?? activeThread.id;
+    const priorMessages =
+      threads.find((t) => t.id === threadId)?.messages ?? [];
     const userMsg: ChatMessageItem = {
       id: `user-${Date.now()}`,
       role: "user",
@@ -53,6 +103,7 @@ export function ChatPage() {
     };
 
     if (!promptText) setInput("");
+    setChatError(null);
     setIsLoading(true);
 
     setThreads((prev) =>
@@ -73,7 +124,12 @@ export function ChatPage() {
     );
 
     try {
-      const response = await simulateAiKnowledgeQuery(query, documents);
+      const response = await queryKnowledgeChat(
+        query,
+        priorMessages,
+        documents,
+        externalConsentConfirmed
+      );
       setThreads((prev) =>
         prev.map((t) =>
           t.id === threadId
@@ -87,10 +143,21 @@ export function ChatPage() {
       );
       addActivity({
         title: "AI Knowledge Chat Query Answered",
-        description: `Answered "${query.slice(0, 58)}" using ${response.sources?.length ?? 1} verified sources.`,
-        actor: "Aarav Mehta",
+        description: `Answered "${query.slice(0, 58)}" using ${response.sources?.length ?? 0} verified sources.`,
+        actor: user?.fullName || user?.email || "Team Member",
         timestamp: "Just now",
         type: "query",
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Failed to query the Eco Bird backend.";
+      setChatError(message);
+      showToast({
+        title: "Knowledge query failed",
+        description: message,
+        variant: "error",
       });
     } finally {
       setIsLoading(false);
@@ -134,14 +201,21 @@ export function ChatPage() {
 
   const handleRegenerate = async () => {
     if (!activeThread || isLoading) return;
-    const lastUser = [...activeThread.messages]
-      .reverse()
-      .find((m) => m.role === "user");
-    if (!lastUser) return;
+    const lastUserIndex = [...activeThread.messages]
+      .map((m) => m.role)
+      .lastIndexOf("user");
+    if (lastUserIndex === -1) return;
+    const lastUser = activeThread.messages[lastUserIndex];
+    const priorHistory = activeThread.messages.slice(0, lastUserIndex);
 
+    setChatError(null);
     setIsLoading(true);
     try {
-      const response = await simulateAiKnowledgeQuery(lastUser.content, documents);
+      const response = await queryKnowledgeChat(
+        lastUser.content,
+        priorHistory,
+        documents
+      );
       setThreads((prev) =>
         prev.map((t) => {
           if (t.id !== activeThread.id) return t;
@@ -156,6 +230,17 @@ export function ChatPage() {
         title: "Response regenerated",
         description: "Re-ranked citations from live organizational index.",
         variant: "info",
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Failed to regenerate response.";
+      setChatError(message);
+      showToast({
+        title: "Regenerate failed",
+        description: message,
+        variant: "error",
       });
     } finally {
       setIsLoading(false);
@@ -241,7 +326,11 @@ export function ChatPage() {
             <Badge variant="cyan">{documents.length} Docs</Badge>
           </div>
           <p className="mt-1 text-[10px] text-text-muted/80">
-            Simulated RAG mode • FastAPI adapter ready
+            {MEMORA_BACKEND_CONFIG.mode === "simulated"
+              ? "Simulated RAG mode (dev)"
+              : providerStatus?.aiProvider === "adaption"
+                ? `Live FastAPI • Supabase + Adaption (${providerStatus.adaption?.model ?? "qwen3.5-397b"})`
+                : "Live FastAPI • Supabase + Ollama"}
           </p>
         </div>
       </aside>
@@ -265,6 +354,16 @@ export function ChatPage() {
           </div>
           <Badge variant="default">Hybrid Vector + Graph RAG</Badge>
         </div>
+
+        {providerStatus?.aiProvider === "adaption" && (
+          <div className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2 text-xs text-amber-200">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            <span>
+              {providerStatus.adaption?.externalProcessingNotice ??
+                "External AI active: retrieved document excerpts will be processed by Adaption AI."}
+            </span>
+          </div>
+        )}
 
         {/* Messages Scroll Area */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
@@ -327,10 +426,24 @@ export function ChatPage() {
                   Searching organizational memory...
                 </p>
                 <p className="text-xs text-text-muted mt-0.5">
-                  Retrieving top semantic chunks, scoring citations, and cross-checking knowledge graph links
+                  Retrieving top semantic chunks from Supabase and synthesizing grounded citations with Ollama
                 </p>
               </div>
             </motion.div>
+          )}
+
+          {chatError && (
+            <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-start gap-3">
+              <AlertCircle className="h-5 w-5 text-rose-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-rose-300">
+                  Unable to complete knowledge query
+                </p>
+                <p className="text-xs text-text-main/90 mt-1 break-words">
+                  {chatError}
+                </p>
+              </div>
+            </div>
           )}
           <div ref={bottomRef} />
         </div>
@@ -381,6 +494,20 @@ export function ChatPage() {
           </form>
         </div>
       </section>
+
+      <ExternalAiConsentModal
+        open={Boolean(pendingConsent)}
+        modelName={providerStatus?.adaption?.model ?? "qwen3.5-397b"}
+        actionLabel="Confirm & Send to Adaption AI"
+        onCancel={() => setPendingConsent(null)}
+        onConfirm={() => {
+          const next = pendingConsent;
+          setPendingConsent(null);
+          if (!next) return;
+          if (next.clearInput) setInput("");
+          void handleSend(next.query, next.threadId, true);
+        }}
+      />
     </div>
   );
 }

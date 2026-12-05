@@ -20,6 +20,9 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
+# Local persistent vector DB and uploaded files
+data/
+
 # IDE files
 .vscode/
 .idea/

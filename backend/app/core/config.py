@@ -2,9 +2,9 @@
 
 import json
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,12 +32,60 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
     ]
 
+    # Ollama LLM and embedding service configuration
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_chat_model: str = "llama3.2"
+    ollama_embed_model: str = "nomic-embed-text"
+    ollama_timeout_seconds: float = 120.0
+    expected_embedding_dim: int = 768
+
+    # Optional external AI chat provider configuration (Ollama remains the default)
+    # Embeddings remain local via Ollama; only retrieved chat context is sent to Adaption when enabled.
+    ai_provider: Literal["ollama", "adaption"] = "ollama"
+    adaption_api_key: str = Field(default="", repr=False)
+    adaption_model: str = "qwen3.5-397b"
+    adaption_timeout_seconds: float = 60.0
+    adaption_base_url: str = ""
+
+    # Supabase database, pgvector RPC, and private Storage configuration
+    # Real values must come from backend/.env and must never be committed or exposed.
+    supabase_url: str = ""
+    supabase_secret_key: str = Field(default="", repr=False)
+    supabase_storage_bucket: str = "echo-bird-documents"
+    supabase_documents_table: str = "documents"
+    supabase_chunks_table: str = "document_chunks"
+    supabase_match_rpc: str = "match_document_chunks"
+    supabase_timeout_seconds: float = 30.0
+    require_auth: bool = False
+    allow_local_workspace_session: bool = False
+    workspace_user_email: str = ""
+    workspace_user_password: str = Field(default="", repr=False)
+
+    # Text chunking and semantic retrieval settings
+    chunk_size: int = 900
+    chunk_overlap: int = 150
+    min_similarity_score: float = 0.25
+    max_upload_size_mb: int = 25
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
     )
+
+    @field_validator("ai_provider", mode="before")
+    @classmethod
+    def normalize_ai_provider(cls, value: Any) -> str:
+        """Normalize `AI_PROVIDER` and default blank values safely to `ollama`."""
+        if value is None:
+            return "ollama"
+        normalized = str(value).strip().lower()
+        if not normalized:
+            return "ollama"
+        if normalized not in {"ollama", "adaption"}:
+            raise ValueError("AI_PROVIDER must be either 'ollama' or 'adaption'.")
+        return normalized
 
     @field_validator("cors_origins", mode="before")
     @classmethod

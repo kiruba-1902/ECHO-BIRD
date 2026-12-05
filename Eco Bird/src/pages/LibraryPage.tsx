@@ -282,13 +282,22 @@ export function LibraryPage() {
               doc={doc}
               view="grid"
               onInspect={(d) => setSelectedDocModalId(d.id)}
-              onDelete={(d) => {
-                deleteDocument(d.id);
-                showToast({
-                  title: "Document removed",
-                  description: `${d.fileName} removed from workspace index.`,
-                  variant: "warning",
-                });
+              onDelete={async (d) => {
+                try {
+                  await deleteDocument(d.id);
+                  showToast({
+                    title: "Document removed",
+                    description: `${d.fileName} removed from workspace index.`,
+                    variant: "warning",
+                  });
+                } catch (err) {
+                  showToast({
+                    title: "Delete failed",
+                    description:
+                      err instanceof Error ? err.message : "Could not delete document.",
+                    variant: "error",
+                  });
+                }
               }}
             />
           ))}
@@ -301,13 +310,22 @@ export function LibraryPage() {
               doc={doc}
               view="list"
               onInspect={(d) => setSelectedDocModalId(d.id)}
-              onDelete={(d) => {
-                deleteDocument(d.id);
-                showToast({
-                  title: "Document removed",
-                  description: `${d.fileName} removed from workspace index.`,
-                  variant: "warning",
-                });
+              onDelete={async (d) => {
+                try {
+                  await deleteDocument(d.id);
+                  showToast({
+                    title: "Document removed",
+                    description: `${d.fileName} removed from workspace index.`,
+                    variant: "warning",
+                  });
+                } catch (err) {
+                  showToast({
+                    title: "Delete failed",
+                    description:
+                      err instanceof Error ? err.message : "Could not delete document.",
+                    variant: "error",
+                  });
+                }
               }}
             />
           ))}

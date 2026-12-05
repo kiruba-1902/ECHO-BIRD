@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import {
+  AlertCircle,
   CheckCircle2,
   CloudUpload,
   FileSpreadsheet,
@@ -7,6 +8,7 @@ import {
   FileType2,
   Loader2,
   Plus,
+  RefreshCw,
   Sparkles,
   Tag,
   Trash2,
@@ -15,6 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAppState } from "@/hooks/useAppState";
 import { useToast } from "@/hooks/useToast";
+import { MEMORA_BACKEND_CONFIG, uploadDocument } from "@/services/memoraApi";
 import { Department, DocumentType, KnowledgeDocument } from "@/types/memora";
 import { cn } from "@/utils/cn";
 import { formatFileSize } from "@/utils/formatters";
@@ -25,19 +28,35 @@ interface UploadJob {
   type: DocumentType;
   sizeBytes: number;
   progress: number;
-  stage: "Uploading" | "Extracting Text" | "Chunking & Linking" | "Indexed";
+  stage: "Uploading" | "Processing & Embedding" | "Extracting Text" | "Chunking & Linking" | "Indexed" | "Failed";
+  error?: string;
 }
+
+const SUPPORTED_EXTENSIONS = [".pdf", ".docx", ".txt", ".csv"];
 
 function detectType(name: string): DocumentType {
   const lower = name.toLowerCase();
-  if (lower.endsWith(".docx") || lower.endsWith(".doc")) return "DOCX";
+  if (lower.endsWith(".docx")) return "DOCX";
   if (lower.endsWith(".csv")) return "CSV";
-  if (lower.endsWith(".txt") || lower.endsWith(".md")) return "TXT";
+  if (lower.endsWith(".txt")) return "TXT";
   return "PDF";
 }
 
+function isSupportedFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return SUPPORTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
 export function DocumentsPage() {
-  const { documents, addDocument, deleteDocument, addActivity } = useAppState();
+  const {
+    documents,
+    documentsLoading,
+    documentsError,
+    refreshDocuments,
+    addDocument,
+    deleteDocument,
+    addActivity,
+  } = useAppState();
   const { showToast } = useToast();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -48,7 +67,9 @@ export function DocumentsPage() {
   const [deptInput, setDeptInput] = useState<Department>("Engineering");
   const [newTag, setNewTag] = useState("");
   const [customTags, setCustomTags] = useState<Record<string, string[]>>({});
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
 
+  const isSimulated = MEMORA_BACKEND_CONFIG.mode === "simulated";
   const selectedDoc =
     documents.find((d) => d.id === selectedDocId) ?? documents[0];
 
@@ -141,9 +162,134 @@ export function DocumentsPage() {
     });
   };
 
+  const uploadRealFile = async (file: File, index: number) => {
+    const jobId = `job-${Date.now()}-${index}`;
+    const docType = detectType(file.name);
+
+    if (!isSupportedFile(file.name)) {
+      const errorMsg = `Unsupported file type for "${file.name}". Supported formats: PDF, DOCX, TXT, CSV.`;
+      setUploadJobs((prev) => [
+        {
+          id: jobId,
+          fileName: file.name,
+          type: docType,
+          sizeBytes: file.size,
+          progress: 100,
+          stage: "Failed",
+          error: errorMsg,
+        },
+        ...prev,
+      ]);
+      showToast({
+        title: "Unsupported file type",
+        description: errorMsg,
+        variant: "error",
+      });
+      return;
+    }
+
+    if (file.size === 0) {
+      const errorMsg = `"${file.name}" is empty (0 bytes).`;
+      setUploadJobs((prev) => [
+        {
+          id: jobId,
+          fileName: file.name,
+          type: docType,
+          sizeBytes: 0,
+          progress: 100,
+          stage: "Failed",
+          error: errorMsg,
+        },
+        ...prev,
+      ]);
+      showToast({
+        title: "Empty file",
+        description: errorMsg,
+        variant: "error",
+      });
+      return;
+    }
+
+    setUploadJobs((prev) => [
+      {
+        id: jobId,
+        fileName: file.name,
+        type: docType,
+        sizeBytes: file.size,
+        progress: 25,
+        stage: "Uploading",
+      },
+      ...prev,
+    ]);
+
+    const processingTimer = window.setTimeout(() => {
+      setUploadJobs((prev) =>
+        prev.map((j) =>
+          j.id === jobId && j.stage === "Uploading"
+            ? { ...j, progress: 65, stage: "Processing & Embedding" }
+            : j
+        )
+      );
+    }, 300);
+
+    try {
+      const created = await uploadDocument(file, {
+        project: projectInput,
+        department: deptInput,
+        author: "Workspace Member",
+      });
+      window.clearTimeout(processingTimer);
+
+      setUploadJobs((prev) =>
+        prev.map((j) =>
+          j.id === jobId ? { ...j, progress: 100, stage: "Indexed" } : j
+        )
+      );
+
+      addDocument(created);
+      setSelectedDocId(created.id);
+      addActivity({
+        title: `Indexed ${created.fileName}`,
+        description: `Extracted ${created.chunksCount} semantic chunks into ${created.project}.`,
+        actor: created.author,
+        timestamp: "Just now",
+        type: "upload",
+      });
+      showToast({
+        title: `${created.fileName} indexed`,
+        description: `${created.chunksCount} chunks stored in Supabase and ready for AI Knowledge Chat.`,
+        variant: "success",
+      });
+    } catch (err) {
+      window.clearTimeout(processingTimer);
+      const message =
+        err instanceof Error ? err.message : `Failed to index ${file.name}.`;
+      setUploadJobs((prev) =>
+        prev.map((j) =>
+          j.id === jobId
+            ? { ...j, progress: 100, stage: "Failed", error: message }
+            : j
+        )
+      );
+      showToast({
+        title: `Failed to index ${file.name}`,
+        description: message,
+        variant: "error",
+      });
+    }
+  };
+
   const handleFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const arr = Array.from(fileList);
+
+    if (!isSimulated) {
+      arr.forEach((f, idx) => {
+        void uploadRealFile(f, idx);
+      });
+      return;
+    }
+
     arr.forEach((f) => {
       if (f.type.startsWith("text/") || f.name.endsWith(".txt") || f.name.endsWith(".csv")) {
         const reader = new FileReader();
@@ -180,6 +326,29 @@ export function DocumentsPage() {
     ]);
   };
 
+  const handleDeleteDocument = async (doc: KnowledgeDocument) => {
+    if (deletingDocId) return;
+    setDeletingDocId(doc.id);
+    try {
+      await deleteDocument(doc.id);
+      showToast({
+        title: "Document deleted",
+        description: `${doc.fileName} and its vector chunks were removed.`,
+        variant: "warning",
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : `Could not delete ${doc.fileName}.`;
+      showToast({
+        title: "Delete failed",
+        description: message,
+        variant: "error",
+      });
+    } finally {
+      setDeletingDocId(null);
+    }
+  };
+
   const handleAddTag = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDoc || !newTag.trim()) return;
@@ -210,14 +379,16 @@ export function DocumentsPage() {
             Document Management & Ingestion
           </h2>
           <p className="text-xs sm:text-sm text-text-muted mt-0.5">
-            Upload organizational PDFs, DOCX specs, TXT transcripts, and CSV datasets into Eco Bird&apos;s vector & graph memory.
+            Upload organizational PDFs, DOCX specs, TXT transcripts, and CSV datasets into Eco Bird&apos;s vector memory.
           </p>
         </div>
 
-        <Button variant="secondary" onClick={handleSampleBatch}>
-          <Sparkles className="h-4 w-4 text-accent" />
-          <span>Simulate Batch Upload</span>
-        </Button>
+        {isSimulated && (
+          <Button variant="secondary" onClick={handleSampleBatch}>
+            <Sparkles className="h-4 w-4 text-accent" />
+            <span>Simulate Batch Upload</span>
+          </Button>
+        )}
       </div>
 
       {/* Drag & Drop Upload Zone */}
@@ -244,9 +415,12 @@ export function DocumentsPage() {
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".pdf,.docx,.doc,.txt,.csv"
+          accept=".pdf,.docx,.txt,.csv"
           className="hidden"
-          onChange={(e) => handleFilesSelected(e.target.files)}
+          onChange={(e) => {
+            handleFilesSelected(e.target.files);
+            e.target.value = "";
+          }}
         />
 
         <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/15 border border-primary/30 text-primary mb-4">
@@ -256,7 +430,7 @@ export function DocumentsPage() {
           Drag & drop organizational files here, or click to browse
         </h3>
         <p className="text-xs sm:text-sm text-text-muted mt-1">
-          Supports multi-file upload with automatic OCR, chunking, and entity extraction
+          Supports multi-file upload with automatic text extraction, chunking, and Ollama vector indexing
         </p>
 
         {/* File Type Icons */}
@@ -317,12 +491,19 @@ export function DocumentsPage() {
             {uploadJobs.map((job) => (
               <div
                 key={job.id}
-                className="rounded-xl border border-border-subtle bg-bg-elevated/50 p-3.5"
+                className={cn(
+                  "rounded-xl border p-3.5",
+                  job.stage === "Failed"
+                    ? "border-rose-500/40 bg-rose-500/5"
+                    : "border-border-subtle bg-bg-elevated/50"
+                )}
               >
                 <div className="flex items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     {job.stage === "Indexed" ? (
                       <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                    ) : job.stage === "Failed" ? (
+                      <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
                     ) : (
                       <Loader2 className="h-4 w-4 text-accent animate-spin shrink-0" />
                     )}
@@ -335,7 +516,14 @@ export function DocumentsPage() {
                     </span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-accent font-medium">{job.stage}</span>
+                    <span
+                      className={cn(
+                        "font-medium",
+                        job.stage === "Failed" ? "text-rose-400" : "text-accent"
+                      )}
+                    >
+                      {job.stage}
+                    </span>
                     <span className="text-text-muted">{job.progress}%</span>
                   </div>
                 </div>
@@ -345,14 +533,46 @@ export function DocumentsPage() {
                       "h-full rounded-full transition-all duration-300",
                       job.stage === "Indexed"
                         ? "bg-emerald-400"
-                        : "bg-gradient-to-r from-primary to-accent"
+                        : job.stage === "Failed"
+                          ? "bg-rose-500"
+                          : "bg-gradient-to-r from-primary to-accent"
                     )}
                     style={{ width: `${job.progress}%` }}
                   />
                 </div>
+                {job.error && (
+                  <p className="mt-2 text-xs text-rose-300 break-words">
+                    {job.error}
+                  </p>
+                )}
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Backend Load Error Banner */}
+      {documentsError && (
+        <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <AlertCircle className="h-5 w-5 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold text-rose-300">
+                Could not load indexed documents
+              </p>
+              <p className="text-xs text-text-main/90 mt-0.5 break-words">
+                {documentsError}
+              </p>
+            </div>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void refreshDocuments()}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Retry</span>
+          </Button>
         </div>
       )}
 
@@ -366,46 +586,62 @@ export function DocumentsPage() {
             <span className="text-[11px] text-text-muted">Click to inspect</span>
           </div>
 
-          {documents.map((doc) => {
-            const active = selectedDoc?.id === doc.id;
-            return (
-              <div
-                key={doc.id}
-                onClick={() => setSelectedDocId(doc.id)}
-                className={cn(
-                  "flex items-center justify-between gap-3 rounded-xl border p-3 cursor-pointer transition-all",
-                  active
-                    ? "border-primary/50 bg-primary/10"
-                    : "border-border-subtle bg-bg-elevated/35 hover:border-primary/30"
-                )}
-              >
-                <div className="min-w-0">
-                  <p className="text-xs sm:text-sm font-medium text-text-main truncate">
-                    {doc.title}
-                  </p>
-                  <p className="text-[11px] text-text-muted truncate mt-0.5">
-                    {doc.fileName} • {doc.project} • {doc.status}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    deleteDocument(doc.id);
-                    showToast({
-                      title: "Document deleted",
-                      description: doc.fileName,
-                      variant: "warning",
-                    });
-                  }}
-                  className="p-1.5 rounded-lg text-text-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0"
-                  aria-label={`Delete ${doc.title}`}
+          {documentsLoading && documents.length === 0 ? (
+            <div className="py-10 flex flex-col items-center justify-center text-center gap-2 text-text-muted">
+              <Loader2 className="h-5 w-5 animate-spin text-accent" />
+              <p className="text-xs">Loading indexed documents from Supabase...</p>
+            </div>
+          ) : documents.length === 0 ? (
+            <div className="py-10 text-center px-3">
+              <p className="text-sm font-medium text-text-main">
+                No documents indexed yet
+              </p>
+              <p className="text-xs text-text-muted mt-1">
+                Upload a PDF, DOCX, TXT, or CSV file above to store searchable chunks in Supabase.
+              </p>
+            </div>
+          ) : (
+            documents.map((doc) => {
+              const active = selectedDoc?.id === doc.id;
+              return (
+                <div
+                  key={doc.id}
+                  onClick={() => setSelectedDocId(doc.id)}
+                  className={cn(
+                    "flex items-center justify-between gap-3 rounded-xl border p-3 cursor-pointer transition-all",
+                    active
+                      ? "border-primary/50 bg-primary/10"
+                      : "border-border-subtle bg-bg-elevated/35 hover:border-primary/30"
+                  )}
                 >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            );
-          })}
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-sm font-medium text-text-main truncate">
+                      {doc.title}
+                    </p>
+                    <p className="text-[11px] text-text-muted truncate mt-0.5">
+                      {doc.fileName} • {doc.project} • {doc.status}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={deletingDocId === doc.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleDeleteDocument(doc);
+                    }}
+                    className="p-1.5 rounded-lg text-text-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0 disabled:opacity-50"
+                    aria-label={`Delete ${doc.title}`}
+                  >
+                    {deletingDocId === doc.id ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              );
+            })
+          )}
         </div>
 
         {/* Inspector Pane */}
@@ -488,7 +724,11 @@ export function DocumentsPage() {
               </div>
             </div>
           ) : (
-            <p className="text-sm text-text-muted">Select a document to inspect.</p>
+            <p className="text-sm text-text-muted">
+              {documents.length === 0
+                ? "Upload and index a document to inspect its metadata and extracted chunks."
+                : "Select a document to inspect."}
+            </p>
           )}
         </div>
       </div>

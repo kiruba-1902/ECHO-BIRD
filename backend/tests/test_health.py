@@ -29,12 +29,18 @@ def test_v1_health_endpoint_returns_ok() -> None:
 
 
 def test_cors_allows_local_frontend_origin() -> None:
-    """Requests from configured local frontend origins should include CORS headers."""
-    origin = "http://localhost:5173"
-    response = client.get("/health", headers={"Origin": origin})
+    """Requests from configured origins should include CORS headers; disallowed origins must not."""
+    origin = "http://172.29.234.77:3000"
+    scoped_app = create_app(Settings(_env_file=None, cors_origins=[origin]))
+    scoped_client = TestClient(scoped_app)
 
-    assert response.status_code == 200
-    assert response.headers.get("access-control-allow-origin") == origin
+    allowed_resp = scoped_client.get("/health", headers={"Origin": origin})
+    assert allowed_resp.status_code == 200
+    assert allowed_resp.headers.get("access-control-allow-origin") == origin
+
+    blocked_resp = scoped_client.get("/health", headers={"Origin": "https://untrusted.example.com"})
+    assert blocked_resp.status_code == 200
+    assert blocked_resp.headers.get("access-control-allow-origin") is None
 
 
 def test_settings_load_from_environment(monkeypatch) -> None:

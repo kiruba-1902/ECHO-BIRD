@@ -96,7 +96,7 @@ export function ChatMessage({
           <span className="text-sm font-semibold text-text-main">
             Eco Bird Answer
           </span>
-          {message.confidence && (
+          {typeof message.confidence === "number" && message.confidence > 0 && (
             <Badge variant="cyan">{message.confidence}% Confidence</Badge>
           )}
           {message.isSimulated && (
