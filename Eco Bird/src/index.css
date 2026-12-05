@@ -1,0 +1,85 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+html.dark {
+  --memora-bg: #090d18;
+  --memora-sidebar: #0d1321;
+  --memora-card: #121b2b;
+  --memora-elevated: #172236;
+  --memora-border: #263247;
+  --memora-text: #f8fafc;
+  --memora-muted: #94a3b8;
+  color-scheme: dark;
+}
+
+html.light {
+  --memora-bg: #f4f6fb;
+  --memora-sidebar: #ffffff;
+  --memora-card: #ffffff;
+  --memora-elevated: #eef2f9;
+  --memora-border: #dbe3ef;
+  --memora-text: #0f172a;
+  --memora-muted: #475569;
+  color-scheme: light;
+}
+
+@layer base {
+  * {
+    @apply border-border-subtle;
+  }
+
+  body {
+    @apply bg-bg-base text-text-main font-sans antialiased;
+  }
+}
+
+/* Subtle custom scrollbars matching Linear/Notion aesthetic */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.45);
+}
+
+/* React Flow dark theme overrides */
+.react-flow__controls {
+  box-shadow: none !important;
+  border: 1px solid var(--memora-border) !important;
+  background: var(--memora-card) !important;
+  border-radius: 0.5rem !important;
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  background: var(--memora-card) !important;
+  border-bottom: 1px solid var(--memora-border) !important;
+  color: var(--memora-text) !important;
+  fill: var(--memora-text) !important;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--memora-elevated) !important;
+}
+
+.react-flow__minimap {
+  background: var(--memora-sidebar) !important;
+  border: 1px solid var(--memora-border) !important;
+  border-radius: 0.5rem !important;
+}
+
+.react-flow__attribution {
+  display: none !important;
+}
